@@ -129,7 +129,7 @@ races = [r for r in all_races if r[8:10] == venue]
 rid = c2.selectbox("レース", races, format_func=lambda r: f"{int(r[14:16])}R", key=f"race_{race_date}_{venue}")
 models = available_models()
 model_name = c3.radio("予想に使うモデル", models, horizontal=True,
-                      help="LightGBM は過去のレースから学んだ予想です。「オッズあり」は締切前のオッズも材料にします。"
+                      help="LightGBM は過去のレースから学んだ予想です。「オッズあり」は締切前のオッズを出発点に、過去成績からずれを補正します。"
                            "「オッズどおり」は世の中の人気をそのまま確率にしたものです")
 
 # ---- 出走馬（出馬表があればそちら、なければ結果ページから） ----

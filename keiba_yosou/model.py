@@ -1,8 +1,8 @@
 """各馬の1着確率を出し、そこから券種ごとの確率を計算する。
 
 - オッズどおり: 単勝オッズの逆数をレース内で合計1にしたもの（世の中の見立て）
-- LightGBM: 過去成績などから1着かどうかを学習し、レース内で合計1になるよう正規化する。
-  オッズを材料に入れる版と入れない版を作り、比べる
+- LightGBM: 過去成績などから、レースの中で1着になる確率（合計1）を学習する。
+  オッズありの版はオッズの確率を出発点にして補正だけを学び、オッズなしの版は過去成績だけで出す
 券種の確率は Harville 法（1着確率から順に条件付きで掛け合わせる）で出す。
 """
 from __future__ import annotations
@@ -35,41 +35,82 @@ class MarketModel:
 
 
 def _X(df: pd.DataFrame, features: list[str]) -> pd.DataFrame:
-    return df[features].apply(pd.to_numeric, errors="coerce").astype(float)
+    return df.reindex(columns=features).apply(pd.to_numeric, errors="coerce").astype(float)
+
+
+def race_softmax(score, races) -> np.ndarray:
+    """レースごとに exp(score) を合計1にする。"""
+    s = pd.Series(np.asarray(score, dtype=float))
+    s = s - s.groupby(np.asarray(races)).transform("max").to_numpy()
+    e = np.exp(s)
+    return (e / e.groupby(np.asarray(races)).transform("sum").to_numpy()).to_numpy()
+
+
+def market_logit(df: pd.DataFrame) -> np.ndarray:
+    """オッズの確率の対数。オッズがない馬は小さめの値にする。"""
+    o = df["odds_prob"].to_numpy(dtype=float) if "odds_prob" in df else np.full(len(df), np.nan)
+    return np.log(np.where(np.isnan(o), 0.01, np.clip(o, 1e-4, 1)))
+
+
+def _race_softmax_objective(races: np.ndarray):
+    """レースの中で1着になる確率（全頭の合計が1）として学ぶための損失。"""
+    def objective(preds, data):
+        p = race_softmax(preds, races)
+        return p - data.get_label(), np.maximum(p * (1 - p), 1e-6)
+    return objective
 
 
 class GBMModel:
+    """LightGBM で、レースの中で1着になる確率を学ぶ。
+
+    オッズありの版は、オッズの確率を出発点にして、過去成績などから「オッズのずれ」だけを小さく学ぶ。
+    オッズなしの版は、過去成績などだけから確率を出す。
+    """
+    PARAMS = {
+        False: dict(num_boost_round=600, learning_rate=0.03, num_leaves=15, min_data_in_leaf=100),
+        True: dict(num_boost_round=300, learning_rate=0.01, num_leaves=7, min_data_in_leaf=200),
+    }
+
     def __init__(self, use_odds: bool = False, features: list[str] | None = None):
         self.features = features or (BASE_FEATURES + (ODDS_FEATURES if use_odds else []))
-        self.model = None
+        self.booster = None
+
+    @property
+    def use_odds(self) -> bool:
+        return any(f in ODDS_FEATURES for f in self.features)
 
     @property
     def name(self) -> str:
-        return "LightGBM（オッズあり）" if any(f in ODDS_FEATURES for f in self.features) else "LightGBM（オッズなし）"
+        return "LightGBM（オッズあり）" if self.use_odds else "LightGBM（オッズなし）"
+
+    def _offset(self, df: pd.DataFrame) -> np.ndarray:
+        return market_logit(df) if self.use_odds else np.zeros(len(df))
 
     def fit(self, df: pd.DataFrame) -> "GBMModel":
         import lightgbm as lgb
 
-        d = df[df["position"].notna()]
-        y = (d["position"] == 1).astype(int)
-        self.model = lgb.LGBMClassifier(
-            n_estimators=500, learning_rate=0.03, num_leaves=31,
-            min_child_samples=50, subsample=0.8, subsample_freq=1,
-            colsample_bytree=0.8, verbose=-1,
-        )
-        self.model.fit(_X(d, self.features), y)
+        d = df[df["position"].notna()].sort_values(RACE_KEY, kind="stable")
+        races = pd.factorize(d[RACE_KEY])[0]
+        p = dict(self.PARAMS[self.use_odds])
+        rounds = p.pop("num_boost_round")
+        data = lgb.Dataset(_X(d, self.features), (d["position"] == 1).astype(float).to_numpy(),
+                           init_score=self._offset(d))
+        params = dict(objective=_race_softmax_objective(races), bagging_fraction=0.8, bagging_freq=1,
+                      feature_fraction=0.8, lambda_l2=10.0, verbose=-1, seed=0, **p)
+        self.booster = lgb.train(params, data, num_boost_round=rounds)
         return self
 
     def predict(self, df: pd.DataFrame) -> pd.Series:
-        return normalize_in_race(df, self.model.predict_proba(_X(df, self.features))[:, 1])
+        score = self.booster.predict(_X(df, self.features), raw_score=True) + self._offset(df)
+        return pd.Series(race_softmax(score, df[RACE_KEY]), index=df.index)
 
     def importance(self) -> pd.Series:
-        b = self.model.booster_ if hasattr(self.model, "booster_") else self.model.booster
+        b = self.booster
         return pd.Series(b.feature_importance("gain"), index=b.feature_name()).sort_values(ascending=False)
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.model.booster_.save_model(str(path))
+        self.booster.save_model(str(path))
 
     @classmethod
     def load(cls, path: Path) -> "GBMModel":
@@ -77,62 +118,8 @@ class GBMModel:
 
         booster = lgb.Booster(model_file=str(path))
         m = cls(features=booster.feature_name())
-
-        class _Wrap:
-            def __init__(self, b):
-                self.booster = b
-
-            def predict_proba(self, X):
-                p = self.booster.predict(X)
-                return np.column_stack([1 - p, p])
-
-        m.model = _Wrap(booster)
+        m.booster = booster
         return m
-
-
-class BlendModel:
-    """オッズ（世の中の見立て）と、オッズを使わない LightGBM の確率を掛け合わせる。
-
-    p ∝ オッズの確率^a × LightGBM の確率^b。a と b は、学習に使っていない期間で一番当てはまる値を選ぶ。
-    オッズが市場の情報を、LightGBM が過去成績の情報を持つので、両方を足し合わせる形になる。
-    """
-    name = "オッズ＋LightGBM"
-
-    def __init__(self, gbm: "GBMModel | None" = None, a: float = 1.0, b: float = 0.3):
-        self.gbm, self.a, self.b = gbm, a, b
-
-    def _parts(self, df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-        g = np.clip(self.gbm.predict(df).to_numpy(), 1e-6, 1)
-        o = df["odds_prob"].to_numpy(dtype=float)
-        o = np.where(np.isnan(o), g, np.clip(o, 1e-6, 1))  # オッズがない馬は LightGBM だけで見る
-        return np.log(o), np.log(g)
-
-    def _combine(self, df: pd.DataFrame, lo: np.ndarray, lg: np.ndarray, a: float, b: float) -> pd.Series:
-        z = pd.Series(a * lo + b * lg, index=df.index)
-        z = z - z.groupby(df[RACE_KEY]).transform("max")
-        return normalize_in_race(df, np.exp(z))
-
-    def fit(self, df: pd.DataFrame, valid_ratio: float = 0.25) -> "BlendModel":
-        d = df[df["position"].notna()]
-        dates = sorted(d["date"].unique())
-        cut = dates[int(len(dates) * (1 - valid_ratio))]
-        tr, va = d[d["date"] < cut], d[d["date"] >= cut]
-        self.gbm = GBMModel(use_odds=False).fit(tr)
-        lo, lg = self._parts(va)
-        won = (va["position"] == 1).to_numpy()
-        best = (-np.inf, 1.0, 0.0)
-        for a in np.linspace(0.6, 1.4, 9):
-            for b in np.linspace(0, 1.0, 11):
-                ll = np.log(np.clip(self._combine(va, lo, lg, a, b).to_numpy()[won], 1e-9, 1)).mean()
-                if ll > best[0]:
-                    best = (ll, float(a), float(b))
-        _, self.a, self.b = best
-        self.gbm = GBMModel(use_odds=False).fit(d)  # 重みが決まったら全期間で学び直す
-        return self
-
-    def predict(self, df: pd.DataFrame) -> pd.Series:
-        lo, lg = self._parts(df)
-        return self._combine(df, lo, lg, self.a, self.b)
 
 
 def _key(nums) -> str:
