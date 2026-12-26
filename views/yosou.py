@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from keiba_yosou import discord, live, ui
+from keiba_yosou import discord, live, simulate, ui
 from keiba_yosou.backtest import evaluate
 from keiba_yosou.jra import VENUES
 from keiba_yosou.model import TICKET_TYPES, ticket_probs
@@ -234,6 +234,35 @@ if race_odds:
         st.caption(f"期待値 {ev_line:.2f} 以上（確率 {min_prob:.1%} 以上）の買い目はありません。見送りも選択肢です。")
     st.caption("期待値 = 予想の確率 × オッズ。1を超えるほど、確率のわりに配当が高い買い目です。"
                + ("オッズは締切まで動くので、買う直前に「オッズを取り直す」を押してください。" if is_live else "終わったレースは最終オッズで計算しています。"))
+
+# ---- レースシミュレーション ----
+st.markdown(ui.section("レースシミュレーション"), unsafe_allow_html=True)
+s1, s2, s3 = st.columns([2, 3, 2])
+sim_n = s1.select_slider("走らせる回数", [1000, 5000, 10000, 30000, 50000], value=10000)
+sim_noise = s2.slider("予想のぶれ", 0.0, 1.5, 0.6, 0.1,
+                      help="毎回のレースで各馬の調子をどれだけ揺らすか。大きいほど人気薄が来やすくなります。"
+                           "過去の約1,150レースでは、0.6前後で3着以内の当たり方が一番よく合いました")
+if s3.button("もう一度走らせる", width="stretch"):
+    st.session_state["sim_seed"] = int(time.time())
+orders = simulate.run(dict(zip(g["num"].astype(int), g["prob"])), sim_n, sim_noise,
+                      seed=st.session_state.get("sim_seed", 0))
+names = dict(zip(g["num"].astype(int), g["horse"]))
+one = " ".join(f"{i}着 {ui.chip(n, waku.get(int(n)))}" for i, n in enumerate(orders[0][:5], start=1))
+st.markdown(f"<p>1回目のレースの結果：{one} …</p>", unsafe_allow_html=True)
+sm = simulate.summary(orders)
+sm.insert(1, "馬名", sm["num"].map(names))
+st.dataframe(
+    sm.rename(columns={"num": "馬番"}), hide_index=True, width="stretch", height=36 * len(sm) + 40,
+    column_config={c: st.column_config.ProgressColumn(c, format="percent", min_value=0, max_value=1)
+                   for c in ("1着", "2着", "3着", "3着以内")}
+    | {"平均着順": st.column_config.NumberColumn(format="%.1f")},
+)
+sim_cards = []
+for t in ("馬連", "3連複", "3連単"):
+    sim_cards.append(ui.ticket_card(t, [pick_info(t, c, q) for c, q in simulate.top_combos(orders, t, top_n)], waku))
+st.markdown(f'<div class="pick-grid">{"".join(sim_cards)}</div>', unsafe_allow_html=True)
+st.caption(f"予想の確率をもとに、このレースを{sim_n:,}回走らせて数えた結果です。買い目の割合は、その組み合わせで決まった回数の割合です。"
+           "回数を増やしても予想が賢くなるわけではなく、数字が安定するだけです。")
 
 # ---- Discord ----
 if webhook_url():

@@ -51,3 +51,13 @@ def test_parse_combo_odds():
     <table class="tan3"><tbody><tr><th>2</th><td>101.0</td></tr></tbody></table></li></ul>"""
     assert parse_combo_odds(html, "馬連") == {"1-2": 12.3, "1-3": 4.5}
     assert parse_combo_odds(html, "3連単") == {"3-1-2": 101.0}
+
+
+def test_simulation_matches_ticket_probs():
+    from keiba_yosou import simulate
+    wp = dict(enumerate(np.random.default_rng(1).dirichlet(np.ones(10)), start=1))
+    s = simulate.summary(simulate.run(wp, 100000, 0.0, seed=0)).set_index("num")
+    tp = ticket_probs(wp)
+    for k in wp:
+        assert abs(s.loc[k, "1着"] - wp[k]) < 0.01
+        assert abs(s.loc[k, "3着以内"] - tp["複勝"][str(k)]) < 0.01

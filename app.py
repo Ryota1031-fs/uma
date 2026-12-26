@@ -12,7 +12,7 @@ import keiba_yosou
 # 部品のファイルが変わっていたら読み込み直し、古いモデルや表のキャッシュも捨てる。
 _SRC = Path(__file__).resolve().parent / "keiba_yosou"
 _ORDER = ["jra", "download", "parse", "dataset", "features", "model", "backtest", "predict",
-          "live", "odds", "ui", "discord", "update", "guide_stats"]
+          "live", "odds", "simulate", "ui", "discord", "update", "guide_stats"]
 _stamp = max(p.stat().st_mtime for p in _SRC.glob("*.py"))
 if getattr(keiba_yosou, "_stamp", None) != _stamp:
     for name in _ORDER:
