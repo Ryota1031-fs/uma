@@ -12,7 +12,6 @@ import time
 import requests
 
 BASE = "https://www.jra.go.jp"
-HEADERS = {"User-Agent": "keiba-yosou personal research"}
 
 # 競馬場コード（JRA）
 VENUES = {
@@ -30,7 +29,6 @@ def fetch(path: str, cname: str) -> str:
     global _session, _last
     if _session is None:
         _session = requests.Session()
-        _session.headers.update(HEADERS)
     wait = _last + INTERVAL - time.time()
     if wait > 0:
         time.sleep(wait)
