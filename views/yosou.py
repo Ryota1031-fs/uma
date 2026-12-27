@@ -239,9 +239,9 @@ if race_odds:
 st.markdown(ui.section("レースシミュレーション"), unsafe_allow_html=True)
 s1, s2, s3 = st.columns([2, 3, 2])
 sim_n = s1.select_slider("走らせる回数", [1000, 5000, 10000, 30000, 50000], value=10000)
-sim_noise = s2.slider("予想のぶれ", 0.0, 1.5, 0.6, 0.1,
+sim_noise = s2.slider("予想のぶれ", 0.0, 1.5, 0.0, 0.1,
                       help="毎回のレースで各馬の調子をどれだけ揺らすか。大きいほど人気薄が来やすくなります。"
-                           "過去の約1,150レースでは、0.6前後で3着以内の当たり方が一番よく合いました")
+                           "2・3着が人気薄になりやすい傾向はすでに確率に入れてあるので、ふだんは0のままで構いません")
 if s3.button("もう一度走らせる", width="stretch"):
     st.session_state["sim_seed"] = int(time.time())
 orders = simulate.run(dict(zip(g["num"].astype(int), g["prob"])), sim_n, sim_noise,

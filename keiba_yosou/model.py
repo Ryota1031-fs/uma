@@ -3,7 +3,7 @@
 - オッズどおり: 単勝オッズの逆数をレース内で合計1にしたもの（世の中の見立て）
 - LightGBM: 過去成績などから、レースの中で1着になる確率（合計1）を学習する。
   オッズありの版はオッズの確率を出発点にして補正だけを学び、オッズなしの版は過去成績だけで出す
-券種の確率は Harville 法（1着確率から順に条件付きで掛け合わせる）で出す。
+券種の確率は Harville 法（1着確率から順に条件付きで掛け合わせる）を、2・3着は人気薄が来やすいよう補正して出す。
 """
 from __future__ import annotations
 
@@ -126,18 +126,26 @@ def _key(nums) -> str:
     return "-".join(str(n) for n in nums)
 
 
-def ticket_probs(win_prob: dict[int, float]) -> dict[str, dict[str, float]]:
+# 2着・3着を決めるときに1着確率を何乗するか（Harville 法なら1）。1より小さいと、人気薄が2・3着に来やすくなる。
+# 2026年5月〜12月の約2,300レースで、実際の2着馬・3着馬に一番よく当てはまった値（1のままより明らかに良い）
+LAMBDA_2ND, LAMBDA_3RD = 0.8, 0.68
+
+
+def ticket_probs(win_prob: dict[int, float], lam2: float = LAMBDA_2ND,
+                 lam3: float = LAMBDA_3RD) -> dict[str, dict[str, float]]:
     """馬番→1着確率 から、券種ごとの {組番: 確率} を返す。組番の書き方は公式の払戻と同じ。"""
     nums = sorted(win_prob)
     p = np.array([win_prob[n] for n in nums], dtype=float)
     p = p / p.sum()
+    q2 = np.clip(p, 1e-12, None) ** lam2
+    q3 = np.clip(p, 1e-12, None) ** lam3
     n = len(nums)
     # P(1着i, 2着j, 3着k) を n×n×n の表にする
-    rest1 = np.clip(1 - p, 1e-9, None)
-    p12 = p[:, None] * p[None, :] / rest1[:, None]
+    rest1 = np.clip(q2.sum() - q2, 1e-12, None)
+    p12 = p[:, None] * q2[None, :] / rest1[:, None]
     np.fill_diagonal(p12, 0)
-    rest2 = np.clip(1 - p[:, None] - p[None, :], 1e-9, None)
-    p123 = p12[:, :, None] * p[None, None, :] / rest2[:, :, None]
+    rest2 = np.clip(q3.sum() - q3[:, None] - q3[None, :], 1e-12, None)
+    p123 = p12[:, :, None] * q3[None, None, :] / rest2[:, :, None]
     idx = np.arange(n)
     p123[idx, :, idx] = 0
     p123[:, idx, idx] = 0
